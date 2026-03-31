@@ -12,6 +12,9 @@ import {
   Shield,
   FileText,
   AudioLines,
+  LayoutGrid,
+  CopyPlus,
+  Blocks,
 } from "lucide-react";
 import ElicitationCard from "./ElicitationCard";
 
@@ -248,6 +251,114 @@ function renderMarkdown(text) {
   return html;
 }
 
+function asObject(value) {
+  if (!value) return null;
+  if (typeof value === "string") {
+    try {
+      const parsed = JSON.parse(value);
+      return parsed && typeof parsed === "object" ? parsed : null;
+    } catch {
+      return null;
+    }
+  }
+  return typeof value === "object" ? value : null;
+}
+
+function getToolArgs(part) {
+  const inputObj = asObject(part?.input);
+  const argsObj = asObject(part?.args);
+  if (inputObj && Object.keys(inputObj).length > 0) return inputObj;
+  if (argsObj && Object.keys(argsObj).length > 0) return argsObj;
+  return inputObj || argsObj || {};
+}
+
+function normalizeFields(rawFields) {
+  if (!rawFields) return [];
+  const parsed = asObject(rawFields);
+  const fields = Array.isArray(rawFields)
+    ? rawFields
+    : Array.isArray(parsed?.fields)
+      ? parsed.fields
+      : Array.isArray(parsed)
+        ? parsed
+        : [];
+
+  return fields
+    .map((field, i) => {
+      if (typeof field === "string") {
+        return {
+          id: field,
+          label: field.replace(/_/g, " "),
+          type: "text",
+        };
+      }
+      if (!field || typeof field !== "object") return null;
+      return {
+        id: field.id || `field_${i + 1}`,
+        label: field.label || String(field.id || `Field ${i + 1}`),
+        type: field.type || "text",
+      };
+    })
+    .filter(Boolean);
+}
+
+function inferFallbackFields(text = "") {
+  const t = String(text || "").toLowerCase();
+
+  if (t.includes("nda") || t.includes("non-disclosure")) {
+    return [
+      { id: "party_a_name", label: "Disclosing Party Name", type: "text" },
+      { id: "party_b_name", label: "Receiving Party Name", type: "text" },
+      { id: "effective_date", label: "Effective Date", type: "date" },
+      { id: "purpose_of_disclosure", label: "Purpose of Disclosure", type: "text" },
+      { id: "confidentiality_period", label: "Term of Confidentiality", type: "text" },
+      { id: "jurisdiction", label: "Jurisdiction City", type: "text" },
+    ];
+  }
+
+  if (t.includes("service agreement") || t.includes("service contract")) {
+    return [
+      { id: "provider_name", label: "Service Provider Name", type: "text" },
+      { id: "client_name", label: "Client Name", type: "text" },
+      { id: "service_description", label: "Description of Services", type: "text" },
+      { id: "amount", label: "Service Fee (INR)", type: "number" },
+      { id: "start_date", label: "Start Date", type: "date" },
+      { id: "end_date", label: "End Date", type: "date" },
+      { id: "jurisdiction", label: "Jurisdiction City", type: "text" },
+    ];
+  }
+
+  if (t.includes("employment")) {
+    return [
+      { id: "company_name", label: "Employer Company Name", type: "text" },
+      { id: "employee_name", label: "Employee Name", type: "text" },
+      { id: "designation", label: "Designation", type: "text" },
+      { id: "salary", label: "Salary (INR)", type: "number" },
+      { id: "start_date", label: "Start Date", type: "date" },
+      { id: "probation_period", label: "Probation Period", type: "text" },
+      { id: "notice_period", label: "Notice Period", type: "text" },
+      { id: "jurisdiction", label: "Jurisdiction City", type: "text" },
+    ];
+  }
+
+  if (t.includes("weekly") || t.includes("status report")) {
+    return [
+      { id: "author_name", label: "Your Name", type: "text" },
+      { id: "department", label: "Department", type: "text" },
+      { id: "week_ending_date", label: "Week Ending Date", type: "date" },
+      { id: "key_achievements", label: "Key Achievements", type: "text" },
+      { id: "upcoming_tasks", label: "Upcoming Tasks", type: "text" },
+    ];
+  }
+
+  return [
+    { id: "party_a_name", label: "First Party Name", type: "text" },
+    { id: "party_b_name", label: "Second Party Name", type: "text" },
+    { id: "effective_date", label: "Effective Date", type: "date" },
+    { id: "jurisdiction", label: "Jurisdiction City", type: "text" },
+  ];
+}
+
 const LEGAL_CHIPS = [
   "Draft an NDA",
   "Create a service agreement",
@@ -272,10 +383,13 @@ const GENERAL_CHIPS = [
  *   - isAgentTyping  : boolean
  *   - mode           : 'general' | 'legal'
  *   - onModeChange   : (mode: string) => void
+ *   - voiceEnabled   : boolean — show/hide voice controls
  *   - voiceActive    : boolean — whether voice agent is active
  *   - voiceStatus    : string — 'disconnected' | 'connecting' | 'connected'
  *   - isSpeaking     : boolean — whether the voice agent is speaking
  *   - onToggleVoice  : () => void — toggle voice agent on/off
+ *   - onOpenTemplates, onOpenVersionHistory, onOpenUserProfile, onOpenCompliance,
+ *     onOpenClauseLibrary, onOpenAuditTrail : feature panel handlers
  */
 export default function ChatSection({
   messages = [],
@@ -287,12 +401,22 @@ export default function ChatSection({
   isAgentTyping = false,
   mode = "general",
   onModeChange,
+  voiceEnabled = true,
   voiceActive = false,
   voiceStatus = "disconnected",
   isSpeaking = false,
   onToggleVoice,
+  onOpenTemplates,
+  onOpenBulk,
+  onOpenIntegrations,
+  onOpenVersionHistory,
+  onOpenUserProfile,
+  onOpenCompliance,
+  onOpenClauseLibrary,
+  onOpenAuditTrail,
 }) {
   const scrollRef = useRef(null);
+  const [windowWidth, setWindowWidth] = useState(1000);
 
   const isLegal = mode === "legal";
   const chips = isLegal ? LEGAL_CHIPS : GENERAL_CHIPS;
@@ -356,64 +480,93 @@ export default function ChatSection({
         </div>
 
         {/* ── Mode Toggle ──────────────────────────────── */}
-        <button
-          onClick={() => onModeChange(isLegal ? "general" : "legal")}
-          style={{
-            display: "flex",
-            alignItems: "center",
-            gap: "8px",
-            padding: "6px 14px",
-            borderRadius: "20px",
-            border: isLegal
-              ? "1.5px solid #c9a84c"
-              : "1.5px solid var(--border-color)",
-            background: isLegal ? "rgba(212,168,67,0.08)" : "var(--bg-card)",
-            cursor: "pointer",
-            transition: "all 0.25s ease",
-          }}
-        >
-          <Shield
-            size={13}
-            color={isLegal ? "#c9a84c" : "var(--text-muted)"}
-            fill={isLegal ? "#c9a84c" : "none"}
-          />
-          <span
+        <div style={{ display: "flex", alignItems: "center" }}>
+          <button
+            onClick={() => onModeChange(isLegal ? "general" : "legal")}
             style={{
-              fontSize: "0.85rem",
-              fontWeight: 600,
-              color: isLegal ? "#1e2a4a" : "var(--text-muted)",
-              letterSpacing: "0.02em",
+              display: "flex",
+              alignItems: "center",
+              gap: "8px",
+              padding: "6px 14px",
+              borderRadius: "20px",
+              border: isLegal
+                ? "1.5px solid #c9a84c"
+                : "1.5px solid var(--border-color)",
+              background: isLegal ? "rgba(212,168,67,0.08)" : "var(--bg-card)",
+              cursor: "pointer",
+              transition: "all 0.25s ease",
             }}
           >
-            Legal Mode
-          </span>
-          {/* Toggle track */}
-          <div
-            style={{
-              width: 32,
-              height: 18,
-              borderRadius: 9,
-              background: isLegal ? "#1e2a4a" : "#d4d4d4",
-              position: "relative",
-              transition: "background 0.25s ease",
-              flexShrink: 0,
-            }}
-          >
+            <Shield
+              size={13}
+              color={isLegal ? "#c9a84c" : "var(--text-muted)"}
+              fill={isLegal ? "#c9a84c" : "none"}
+            />
+            <span
+              style={{
+                fontSize: "0.85rem",
+                fontWeight: 600,
+                color: isLegal ? "#1e2a4a" : "var(--text-muted)",
+                letterSpacing: "0.02em",
+              }}
+            >
+              Legal Mode
+            </span>
+            {/* Toggle track */}
             <div
               style={{
-                width: 14,
-                height: 14,
-                borderRadius: "50%",
-                background: isLegal ? "#d4a843" : "#fff",
-                position: "absolute",
-                top: 2,
-                left: isLegal ? 16 : 2,
-                transition: "left 0.25s ease",
-                boxShadow: "0 1px 3px rgba(0,0,0,0.15)",
+                width: 32,
+                height: 18,
+                borderRadius: 9,
+                background: isLegal ? "#1e2a4a" : "#d4d4d4",
+                position: "relative",
+                transition: "background 0.25s ease",
+                flexShrink: 0,
               }}
-            />
-          </div>
-        </button>
+            >
+              <div
+                style={{
+                  width: 14,
+                  height: 14,
+                  borderRadius: "50%",
+                  background: isLegal ? "#d4a843" : "#fff",
+                  position: "absolute",
+                  top: 2,
+                  left: isLegal ? 16 : 2,
+                  transition: "left 0.25s ease",
+                  boxShadow: "0 1px 3px rgba(0,0,0,0.15)",
+                }}
+              />
+            </div>
+          </button>
+
+          {/* ── Integrations Settings ──────────────── */}
+          <button
+            onClick={onOpenIntegrations}
+            title="Integrations & Connections"
+            style={{
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "center",
+              width: 32,
+              height: 32,
+              borderRadius: "50%",
+              background: "var(--bg-card)",
+              border: "1px solid var(--border-color)",
+              cursor: "pointer",
+              transition: "all 0.2s ease",
+              marginLeft: "8px",
+            }}
+            onMouseEnter={(e) => {
+              e.currentTarget.style.borderColor = "var(--text-muted)";
+            }}
+            onMouseLeave={(e) => {
+              e.currentTarget.style.borderColor = "var(--border-color)";
+            }}
+          >
+            <Blocks size={15} color="var(--text-secondary)" />
+          </button>
+        </div>
       </div>
 
       {/* ── Messages ──────────────────────────────────────── */}
@@ -521,6 +674,119 @@ export default function ChatSection({
                   {chip}
                 </button>
               ))}
+              {onOpenTemplates && (
+                <button
+                  onClick={onOpenTemplates}
+                  style={{
+                    padding: "7px 14px",
+                    borderRadius: "20px",
+                    border: "1px solid var(--accent)",
+                    background: "var(--accent-glow)",
+                    color: "var(--accent)",
+                    fontSize: "0.9rem",
+                    fontWeight: 600,
+                    cursor: "pointer",
+                    transition: "all 0.2s",
+                    display: "flex",
+                    alignItems: "center",
+                    gap: "5px",
+                  }}
+                >
+                  <LayoutGrid size={13} /> Browse Templates
+                </button>
+              )}
+              {onOpenBulk && (
+                <button
+                  onClick={onOpenBulk}
+                  style={{
+                    padding: "7px 14px",
+                    borderRadius: "20px",
+                    border: "1px solid var(--border-color)",
+                    background: "var(--bg-card)",
+                    color: "var(--text-primary)",
+                    fontSize: "0.9rem",
+                    fontWeight: 600,
+                    cursor: "pointer",
+                    transition: "all 0.2s",
+                    display: "flex",
+                    alignItems: "center",
+                    gap: "5px",
+                  }}
+                  onMouseEnter={(e) => {
+                    e.target.style.borderColor = "var(--text-primary)";
+                  }}
+                  onMouseLeave={(e) => {
+                    e.target.style.borderColor = "var(--border-color)";
+                  }}
+                >
+                  <CopyPlus size={13} /> Bulk Generate
+                </button>
+              )}
+
+              {/* Feature Panel Buttons */}
+              {onOpenUserProfile && (
+                <button
+                  onClick={onOpenUserProfile}
+                  style={{
+                    padding: "7px 14px",
+                    borderRadius: "20px",
+                    border: "1px solid var(--border-color)",
+                    background: "var(--bg-card)",
+                    color: "var(--text-primary)",
+                    fontSize: "0.9rem",
+                    fontWeight: 600,
+                    cursor: "pointer",
+                    transition: "all 0.2s",
+                    display: "flex",
+                    alignItems: "center",
+                    gap: "5px",
+                  }}
+                >
+                  👤 Profile
+                </button>
+              )}
+              {onOpenClauseLibrary && (
+                <button
+                  onClick={onOpenClauseLibrary}
+                  style={{
+                    padding: "7px 14px",
+                    borderRadius: "20px",
+                    border: "1px solid var(--border-color)",
+                    background: "var(--bg-card)",
+                    color: "var(--text-primary)",
+                    fontSize: "0.9rem",
+                    fontWeight: 600,
+                    cursor: "pointer",
+                    transition: "all 0.2s",
+                    display: "flex",
+                    alignItems: "center",
+                    gap: "5px",
+                  }}
+                >
+                  📖 Clauses
+                </button>
+              )}
+              {onOpenAuditTrail && (
+                <button
+                  onClick={onOpenAuditTrail}
+                  style={{
+                    padding: "7px 14px",
+                    borderRadius: "20px",
+                    border: "1px solid var(--border-color)",
+                    background: "var(--bg-card)",
+                    color: "var(--text-primary)",
+                    fontSize: "0.9rem",
+                    fontWeight: 600,
+                    cursor: "pointer",
+                    transition: "all 0.2s",
+                    display: "flex",
+                    alignItems: "center",
+                    gap: "5px",
+                  }}
+                >
+                  📝 Audit
+                </button>
+              )}
             </div>
           </div>
         )}
@@ -619,7 +885,7 @@ export default function ChatSection({
                       : part.type);
                   const toolCallId = part.toolCallId;
                   const state = part.state;
-                  const args = part.input || part.args || {};
+                  const args = getToolArgs(part);
                   const isResolved =
                     state === "output-available" ||
                     state === "result" ||
@@ -631,6 +897,7 @@ export default function ChatSection({
                       if (!isResolved) return {};
                       const raw = part.output || part.result;
                       if (!raw) return {};
+                      if (typeof raw === "object") return raw;
                       try {
                         return JSON.parse(raw);
                       } catch {
@@ -638,10 +905,20 @@ export default function ChatSection({
                       }
                     })();
 
+                    const assistantText = (msg.parts || [])
+                      .filter((p) => p?.type === "text" && p?.text)
+                      .map((p) => p.text)
+                      .join(" ");
+                    const normalized = normalizeFields(args?.fields);
+                    const fields =
+                      normalized.length > 0
+                        ? normalized
+                        : inferFallbackFields(assistantText);
+
                     return (
                       <ElicitationCard
                         key={toolCallId}
-                        fields={args?.fields || []}
+                        fields={fields}
                         submitted={isResolved}
                         values={parsedValues}
                         onSubmit={(values) =>
@@ -723,39 +1000,57 @@ export default function ChatSection({
         }}
       >
         {/* Voice / Call Button */}
-        <button
-          onClick={onToggleVoice}
-          className={voiceActive ? "animate-pulse-ring" : ""}
-          disabled={voiceStatus === "connecting"}
-          style={{
-            width: 40,
-            height: 40,
-            borderRadius: "50%",
-            border: "none",
-            background: voiceActive
-              ? "linear-gradient(135deg, #ef4444, #dc2626)"
-              : voiceStatus === "connecting"
-                ? "var(--text-secondary)"
-                : "var(--user-bubble)",
-            color: "#fff",
-            cursor: voiceStatus === "connecting" ? "wait" : "pointer",
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "center",
-            transition: "all 0.2s",
-            flexShrink: 0,
-            opacity: voiceStatus === "connecting" ? 0.7 : 1,
-          }}
-          title={
-            voiceStatus === "connecting"
-              ? "Connecting..."
-              : voiceActive
-                ? "End Voice Session"
-                : "Start Voice Commands"
-          }
-        >
-          {voiceActive ? <PhoneOff size={18} /> : <AudioLines size={18} />}
-        </button>
+        {voiceEnabled && (
+          <button
+            onClick={onToggleVoice}
+            className={voiceActive ? "animate-pulse-ring" : ""}
+            disabled={voiceStatus === "connecting"}
+            style={{
+              width: 44,
+              height: 44,
+              borderRadius: "50%",
+              border: voiceActive ? "none" : "1px solid rgba(255,255,255,0.1)",
+              background: voiceActive
+                ? "linear-gradient(135deg, #ef4444, #991b1b)"
+                : voiceStatus === "connecting"
+                  ? "var(--text-secondary)"
+                  : "linear-gradient(135deg, #2a2a35, #111116)",
+              color: "#fff",
+              cursor: voiceStatus === "connecting" ? "wait" : "pointer",
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "center",
+              transition: "all 0.3s cubic-bezier(0.4, 0, 0.2, 1)",
+              flexShrink: 0,
+              opacity: voiceStatus === "connecting" ? 0.7 : 1,
+              boxShadow: voiceActive
+                ? "0 0 20px rgba(239, 68, 68, 0.4), inset 0 2px 4px rgba(255,255,255,0.2)"
+                : "0 4px 12px rgba(0,0,0,0.2), inset 0 2px 4px rgba(255,255,255,0.05)",
+              transform: voiceStatus === "connecting" ? "scale(0.95)" : "scale(1)",
+            }}
+            onMouseEnter={(e) => {
+              if (!voiceActive && voiceStatus !== "connecting") {
+                e.currentTarget.style.transform = "scale(1.05) translateY(-1px)";
+                e.currentTarget.style.boxShadow = "0 6px 16px rgba(0,0,0,0.3), inset 0 2px 4px rgba(255,255,255,0.1)";
+              }
+            }}
+            onMouseLeave={(e) => {
+              if (!voiceActive && voiceStatus !== "connecting") {
+                e.currentTarget.style.transform = "scale(1)";
+                e.currentTarget.style.boxShadow = "0 4px 12px rgba(0,0,0,0.2), inset 0 2px 4px rgba(255,255,255,0.05)";
+              }
+            }}
+            title={
+              voiceStatus === "connecting"
+                ? "Connecting..."
+                : voiceActive
+                  ? "End Voice Session"
+                  : "Start Voice Commands"
+            }
+          >
+            {voiceActive ? <PhoneOff size={20} strokeWidth={2.5} /> : <Mic size={20} strokeWidth={2.5} color="#e2e8f0" />}
+          </button>
+        )}
 
         {/* Text Input */}
         <div

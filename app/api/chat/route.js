@@ -1,4 +1,5 @@
 import { createGoogleGenerativeAI } from "@ai-sdk/google";
+import { createGroq } from "@ai-sdk/groq";
 import { streamText, tool, stepCountIs, convertToModelMessages } from "ai";
 import { z } from "zod";
 import guidelines from "../../../lib/guidelines.json";
@@ -95,23 +96,23 @@ const tools = {
   request_missing_info: tool({
     description:
       "MANDATORY: Call this tool FIRST before drafting any document. Collects required information from the user via an interactive form.",
-    parameters: z.object({
+    inputSchema: z.object({
       fields: z.array(
         z.object({
-          id: z.string().describe("Machine-readable field key"),
-          label: z.string().describe("Human-readable label shown to the user"),
-          type: z.enum(["text", "date", "number"]).optional().default("text").describe("Input type"),
+          id: z.string(),
+          label: z.string(),
+          type: z.string().optional(),
         })
-      ).describe("Array of fields to collect from the user."),
+      ),
     }),
   }),
 
   set_document: tool({
     description:
       "Push a complete document as HTML into the user's document editor. Call this once the document is ready.",
-    parameters: z.object({
-      html: z.string().describe("Full document HTML using h2, h3, p, ul, li, strong tags"),
-      title: z.string().optional().describe("Document title for display"),
+    inputSchema: z.object({
+      html: z.string(),
+      title: z.string().optional(),
     }),
   }),
 };
@@ -123,12 +124,26 @@ export async function POST(req) {
     const { messages = [], mode = "general", currentDocument = "" } = body;
     console.log("[Chat API] mode:", mode, "messages:", messages.length, "hasDoc:", !!currentDocument);
 
-    const apiKey = process.env.GOOGLE_GENERATIVE_AI_API_KEY;
-    if (!apiKey) {
-      return Response.json({ error: "GOOGLE_GENERATIVE_AI_API_KEY not set" }, { status: 500 });
-    }
+    const provider = (process.env.AI_PROVIDER || "").toLowerCase();
+    const groqApiKey = process.env.GROQ_API_KEY;
+    const googleApiKey = process.env.GOOGLE_GENERATIVE_AI_API_KEY;
 
-    const google = createGoogleGenerativeAI({ apiKey });
+    let model;
+    let providerName = "google";
+    if ((provider === "groq" || (!provider && groqApiKey)) && groqApiKey) {
+      const groq = createGroq({ apiKey: groqApiKey });
+      model = groq(process.env.GROQ_MODEL || "llama-3.3-70b-versatile");
+      providerName = "groq";
+    } else if (googleApiKey) {
+      const google = createGoogleGenerativeAI({ apiKey: googleApiKey });
+      model = google(process.env.GOOGLE_MODEL || "gemini-2.0-flash");
+      providerName = "google";
+    } else {
+      return Response.json(
+        { error: "No AI API key set. Add GROQ_API_KEY or GOOGLE_GENERATIVE_AI_API_KEY." },
+        { status: 500 },
+      );
+    }
 
     // Convert UI messages (parts-based) to model messages for streamText
     const modelMessages = await convertToModelMessages(messages, { tools });
@@ -141,14 +156,22 @@ export async function POST(req) {
     }
 
     const result = streamText({
-      model: google("gemini-2.5-flash"),
+      model,
       system: systemPrompt,
       messages: modelMessages,
       tools,
       stopWhen: stepCountIs(5),
     });
 
-    return result.toUIMessageStreamResponse();
+    return result.toUIMessageStreamResponse({
+      onError: (error) => {
+        const msg = String(error?.message || error || "");
+        if (/quota|resource_exhausted|429/i.test(msg)) {
+          return `AI quota limit reached for ${providerName}. Please wait or switch provider/model.`;
+        }
+        return "AI request failed. Please try again.";
+      },
+    });
   } catch (error) {
     console.error("[Chat API] Error:", error?.message || error);
     return Response.json(

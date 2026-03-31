@@ -1,61 +1,36 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import {
   Shield,
   FileText,
   Mic,
   Bot,
-  Sparkles,
   ArrowRight,
-  ChevronRight,
   Check,
+  Scale,
+  Zap
 } from "lucide-react";
-import Image from "next/image";
-
-// ─── Animated counter ────────────────────────────────────────────
-function AnimatedNumber({ target, suffix = "", duration = 2000 }) {
-  const [count, setCount] = useState(0);
-  const ref = useRef(null);
-  const started = useRef(false);
-
-  useEffect(() => {
-    const observer = new IntersectionObserver(
-      ([entry]) => {
-        if (entry.isIntersecting && !started.current) {
-          started.current = true;
-          const start = performance.now();
-          const step = (now) => {
-            const progress = Math.min((now - start) / duration, 1);
-            const eased = 1 - Math.pow(1 - progress, 3);
-            setCount(Math.floor(eased * target));
-            if (progress < 1) requestAnimationFrame(step);
-          };
-          requestAnimationFrame(step);
-        }
-      },
-      { threshold: 0.3 },
-    );
-    if (ref.current) observer.observe(ref.current);
-    return () => observer.disconnect();
-  }, [target, duration]);
-
-  return (
-    <span ref={ref}>
-      {count}
-      {suffix}
-    </span>
-  );
-}
 
 // ─── Floating orb background ─────────────────────────────────────
 function FloatingOrbs() {
   return (
-    <div className="landing-orbs" aria-hidden="true">
-      <div className="landing-orb orb-1" />
-      <div className="landing-orb orb-2" />
-      <div className="landing-orb orb-3" />
+    <div style={{ position: "absolute", inset: 0, overflow: "hidden", zIndex: 0, pointerEvents: "none" }}>
+      <div style={{
+        position: "absolute", top: "-10%", left: "-10%", width: "50%", height: "50%",
+        background: "radial-gradient(circle, rgba(99,102,241,0.15) 0%, transparent 70%)",
+        filter: "blur(60px)", animation: "float 20s ease-in-out infinite"
+      }} />
+      <div style={{
+        position: "absolute", top: "40%", right: "-10%", width: "40%", height: "60%",
+        background: "radial-gradient(circle, rgba(168,85,247,0.12) 0%, transparent 70%)",
+        filter: "blur(80px)", animation: "float 25s ease-in-out infinite reverse"
+      }} />
+      <div style={{
+        position: "absolute", bottom: "-20%", left: "20%", width: "60%", height: "50%",
+        background: "radial-gradient(circle, rgba(59,130,246,0.1) 0%, transparent 70%)",
+        filter: "blur(70px)"
+      }} />
     </div>
   );
 }
@@ -64,17 +39,45 @@ function FloatingOrbs() {
 function AgentStep({ icon, label, sublabel, active, done, delay }) {
   return (
     <div
-      className={`landing-agent-step ${active ? "active" : ""} ${done ? "done" : ""}`}
-      style={{ animationDelay: `${delay}ms` }}
+      style={{
+        display: "flex",
+        alignItems: "center",
+        justifyContent: "space-between",
+        padding: "16px",
+        borderRadius: "16px",
+        background: active ? "rgba(255,255,255,0.06)" : "rgba(255,255,255,0.02)",
+        border: active ? "1px solid rgba(99,102,241,0.4)" : "1px solid rgba(255,255,255,0.05)",
+        boxShadow: active ? "0 0 20px rgba(99,102,241,0.15), inset 0 1px 1px rgba(255,255,255,0.1)" : "none",
+        transition: "all 0.5s cubic-bezier(0.4, 0, 0.2, 1)",
+        opacity: done ? 0.6 : 1,
+        transform: active ? "scale(1.02)" : "scale(1)",
+        boxSizing: "border-box"
+      }}
     >
-      <div className="landing-agent-icon">{icon}</div>
-      <div className="landing-agent-info">
-        <span className="landing-agent-label">{label}</span>
-        <span className="landing-agent-sublabel">{sublabel}</span>
+      <div style={{ display: "flex", alignItems: "center", gap: "16px" }}>
+        <div style={{
+          width: 40, height: 40, borderRadius: "10px",
+          background: active ? "linear-gradient(135deg, rgba(99,102,241,0.2), rgba(168,85,247,0.2))" : "rgba(255,255,255,0.05)",
+          border: "1px solid rgba(255,255,255,0.1)",
+          display: "flex", alignItems: "center", justifyContent: "center",
+          fontSize: "1.2rem", boxShadow: active ? "inset 0 1px 2px rgba(255,255,255,0.2)" : "none"
+        }}>
+          {icon}
+        </div>
+        <div style={{ display: "flex", flexDirection: "column" }}>
+          <span style={{ fontSize: "1rem", fontWeight: 600, color: active ? "#fff" : "#a1a1aa", transition: "color 0.3s" }}>{label}</span>
+          <span style={{ fontSize: "0.85rem", color: "#71717a" }}>{sublabel}</span>
+        </div>
       </div>
-      <div className="landing-agent-status">
-        {done && <Check size={14} />}
-        {active && <div className="landing-spinner" />}
+      <div>
+        {done && <Check size={20} color="#10b981" />}
+        {active && (
+          <div style={{
+            width: 18, height: 18, borderRadius: "50%",
+            border: "2px solid rgba(99,102,241,0.3)", borderTopColor: "#818cf8",
+            animation: "spin 1s linear infinite"
+          }} />
+        )}
       </div>
     </div>
   );
@@ -83,184 +86,216 @@ function AgentStep({ icon, label, sublabel, active, done, delay }) {
 // ─── Feature card ────────────────────────────────────────────────
 function FeatureCard({ icon, title, description }) {
   return (
-    <div className="landing-feature-card">
-      <div className="landing-feature-icon">{icon}</div>
-      <h3 className="landing-feature-title">{title}</h3>
-      <p className="landing-feature-desc">{description}</p>
+    <div 
+      style={{
+        padding: "32px",
+        borderRadius: "24px",
+        background: "rgba(20,20,25,0.5)",
+        backdropFilter: "blur(12px)",
+        border: "1px solid rgba(255,255,255,0.05)",
+        transition: "all 0.3s ease",
+        display: "flex",
+        flexDirection: "column",
+        gap: "16px",
+        boxShadow: "0 8px 32px rgba(0,0,0,0.2)",
+        WebkitBackdropFilter: "blur(12px)" // Safari support
+      }}
+      onMouseEnter={(e) => {
+        e.currentTarget.style.transform = "translateY(-6px)";
+        e.currentTarget.style.borderColor = "rgba(99,102,241,0.3)";
+        e.currentTarget.style.boxShadow = "0 20px 40px rgba(0,0,0,0.4), 0 0 20px rgba(99,102,241,0.1)";
+        e.currentTarget.style.background = "rgba(30,30,40,0.6)";
+      }}
+      onMouseLeave={(e) => {
+        e.currentTarget.style.transform = "translateY(0)";
+        e.currentTarget.style.borderColor = "rgba(255,255,255,0.05)";
+        e.currentTarget.style.boxShadow = "0 8px 32px rgba(0,0,0,0.2)";
+        e.currentTarget.style.background = "rgba(20,20,25,0.5)";
+      }}
+    >
+      <div style={{
+        width: 54, height: 54, borderRadius: "16px",
+        background: "linear-gradient(135deg, rgba(99,102,241,0.15), rgba(168,85,247,0.15))",
+        border: "1px solid rgba(255,255,255,0.1)",
+        display: "flex", alignItems: "center", justifyContent: "center",
+        color: "#818cf8", boxShadow: "inset 0 1px 3px rgba(255,255,255,0.1)"
+      }}>
+        {icon}
+      </div>
+      <h3 style={{ fontSize: "1.3rem", fontWeight: 600, color: "#fff", margin: 0 }}>{title}</h3>
+      <p style={{ fontSize: "0.95rem", color: "#a1a1aa", lineHeight: 1.6, margin: 0 }}>{description}</p>
     </div>
   );
 }
 
 // ═════════════════════════════════════════════════════════════════════
 export default function LandingPage() {
-  const [agentStep, setAgentStep] = useState(0);
-
-  // Cycle through agent steps
-  useEffect(() => {
-    const interval = setInterval(() => {
-      setAgentStep((s) => (s >= 3 ? 0 : s + 1));
-    }, 1400);
-    return () => clearInterval(interval);
-  }, []);
-
   return (
-    <div className="landing-root">
+    <div style={{
+      minHeight: "100vh",
+      background: "#050505",
+      color: "#fff",
+      fontFamily: "Inter, system-ui, sans-serif",
+      position: "relative",
+      overflowX: "hidden"
+    }}>
+      <style dangerouslySetInnerHTML={{__html: `
+        @keyframes spin { 100% { transform: rotate(360deg); } }
+        @keyframes float { 0%, 100% { transform: translateY(0) scale(1); } 50% { transform: translateY(-20px) scale(1.05); } }
+        @keyframes pulseGlow { 0%, 100% { opacity: 0.8; transform: scale(1); } 50% { opacity: 1; transform: scale(1.02); } }
+      `}} />
+      
       <FloatingOrbs />
 
       {/* ── Nav ─────────────────────────────────────────────── */}
-      <nav className="landing-nav backdrop-blur-lg">
-        <div className="landing-nav-inner">
-          <div className="landing-logo">
-            <img src="/logo.png" alt="DocFlow AI" width={35} height={35} />
-            <span className="text-[1.5rem]">DocFlow AI</span>
+      <nav style={{
+        position: "fixed", top: 0, left: 0, right: 0, zIndex: 100,
+        background: "rgba(5,5,5,0.6)", backdropFilter: "blur(16px)", WebkitBackdropFilter: "blur(16px)",
+        borderBottom: "1px solid rgba(255,255,255,0.05)", padding: "16px 0"
+      }}>
+        <div style={{
+          maxWidth: "1200px", margin: "0 auto", padding: "0 24px",
+          display: "flex", justifyContent: "space-between", alignItems: "center"
+        }}>
+          <div style={{ display: "flex", alignItems: "center", gap: "12px" }}>
+            <div style={{ 
+              width: 36, height: 36, background: "#fff", borderRadius: "8px", 
+              display: "flex", alignItems: "center", justifyContent: "center",
+              boxShadow: "0 0 15px rgba(255,255,255,0.2)"
+            }}>
+              <Scale size={20} color="#050505" strokeWidth={2.5} />
+            </div>
+            <span style={{ fontSize: "1.4rem", fontWeight: 700, letterSpacing: "-0.5px" }}>DocFlow AI</span>
           </div>
-          <div className="landing-nav-links">
-            <Link href="/docflow-desk" className="landing-nav-cta">
-              Launch App <ArrowRight size={14} />
+          <div>
+            <Link href="/docflow-desk" style={{
+              display: "flex", alignItems: "center", gap: "8px", textDecoration: "none",
+              background: "#fff", color: "#000", padding: "10px 20px", borderRadius: "100px",
+              fontSize: "0.95rem", fontWeight: 600, transition: "all 0.2s",
+              boxShadow: "0 4px 14px rgba(255,255,255,0.15)"
+            }}
+            onMouseEnter={e => e.currentTarget.style.transform = "scale(1.05)"}
+            onMouseLeave={e => e.currentTarget.style.transform = "scale(1)"}
+            >
+              Launch Workspace <ArrowRight size={16} />
             </Link>
           </div>
         </div>
       </nav>
 
-      {/* ── Hero ────────────────────────────────────────────── */}
-      <section className="landing-hero">
-        <div className="landing-hero-inner">
-          {/* Left copy */}
-          <div className="landing-hero-copy">
-
-            <h1 className="text-[2.75rem] leading-[1.1] font-semibold landing-title">
-              Draft Professional Business Documents
-              in Minutes
+      <main style={{ position: "relative", zIndex: 1, maxWidth: "1200px", margin: "0 auto", padding: "120px 24px 80px" }}>
+        
+        <section style={{ 
+          display: "flex", flexDirection: "column", gap: "32px", 
+          alignItems: "center", minHeight: "75vh", marginBottom: "80px",
+          justifyContent: "center", textAlign: "center", paddingTop: "40px",
+          opacity: 1, transform: "translateY(0)",
+          transition: "opacity 1.2s ease-out, transform 1.2s cubic-bezier(0.16, 1, 0.3, 1) 0.1s"
+        }}>
+          
+          {/* Center copy */}
+          <div style={{ display: "flex", flexDirection: "column", gap: "32px", maxWidth: "800px", alignItems: "center" }}>
+            <div style={{
+              display: "inline-flex", alignItems: "center", gap: "8px",
+              background: "rgba(99,102,241,0.1)", border: "1px solid rgba(99,102,241,0.3)",
+              padding: "6px 16px", borderRadius: "100px", color: "#a5b4fc", fontSize: "0.85rem", fontWeight: 600,
+              width: "fit-content"
+            }}>
+              <Zap size={14} /> Next-Generation Legal AI
+            </div>
+            
+            <h1 style={{ 
+              fontSize: "4rem", fontWeight: 800, lineHeight: 1.1, margin: 0,
+              letterSpacing: "-1.5px", background: "linear-gradient(180deg, #FFFFFF 0%, #A1A1AA 100%)",
+              WebkitBackgroundClip: "text", WebkitTextFillColor: "transparent"
+            }}>
+              Orchestrate Legal Drafting with AI Agents
             </h1>
 
-            <p className="text-[1.15rem] text-gray-700 mt-4 mb-6">
-              DocFlow AI is an agentic workspace that combines multi-agent
-              orchestration, generative UI, voice commands, and India-specific
-              legal compliance — all in one interface.
+            <p style={{ fontSize: "1.2rem", color: "#a1a1aa", lineHeight: 1.6, margin: 0, fontWeight: 400 }}>
+              DocFlow AI is an ultra-premium sovereign workspace combining conversational AI chat, Generative UI, and 
+              India-specific legal compliance (BNS 2023, DPDP) to draft foolproof contracts in seconds.
             </p>
 
-            <div className="landing-nav-links">
-              <Link href="/docflow-desk" className="landing-nav-cta">
-                Start Drafting <ArrowRight size={14} />
+            <div style={{ display: "flex", gap: "16px", marginTop: "16px" }}>
+              <Link href="/docflow-desk" style={{
+                display: "flex", alignItems: "center", gap: "10px", textDecoration: "none",
+                background: "linear-gradient(135deg, #4f46e5, #7c3aed)", color: "#fff",
+                padding: "16px 32px", borderRadius: "100px", fontSize: "1.1rem", fontWeight: 600,
+                boxShadow: "0 10px 30px rgba(99,102,241,0.4), inset 0 2px 4px rgba(255,255,255,0.2)",
+                transition: "all 0.3s cubic-bezier(0.4, 0, 0.2, 1)"
+              }}
+              onMouseEnter={e => {
+                e.currentTarget.style.transform = "translateY(-2px) scale(1.02)";
+                e.currentTarget.style.boxShadow = "0 20px 40px rgba(99,102,241,0.5), inset 0 2px 4px rgba(255,255,255,0.3)";
+              }}
+              onMouseLeave={e => {
+                e.currentTarget.style.transform = "translateY(0) scale(1)";
+                e.currentTarget.style.boxShadow = "0 10px 30px rgba(99,102,241,0.4), inset 0 2px 4px rgba(255,255,255,0.2)";
+              }}
+              >
+                Start Drafting Free <ArrowRight size={18} />
               </Link>
             </div>
           </div>
+        </section>
 
-          {/* Right — Live Agent Pipeline Visual */}
-          <div className="landing-hero-visual">
-            <div className="landing-visual-card">
-              <div className="landing-visual-header">
-                <div className="landing-visual-dots">
-                  <span />
-                  <span />
-                  <span />
-                </div>
-                <span className="landing-visual-title">Agent Pipeline</span>
-              </div>
-
-              {/* Simulated chat message */}
-              <div className="landing-visual-chat">
-                <div className="landing-visual-user-msg">
-                  &ldquo;Draft an NDA for my startup&rdquo;
-                </div>
-                <div className="landing-visual-bot-row">
-                  <div className="landing-visual-avatar">
-                    <Bot size={14} />
-                  </div>
-                  <div className="landing-visual-pipeline">
-                    <AgentStep
-                      icon="🧭"
-                      label="PM Agent"
-                      sublabel="Routing"
-                      done={agentStep > 0}
-                      active={agentStep === 0}
-                      delay={0}
-                    />
-                    <div
-                      className={`landing-connector ${agentStep > 0 ? "done" : ""}`}
-                    />
-                    <AgentStep
-                      icon="⚖️"
-                      label="Legal Agent"
-                      sublabel="Drafting"
-                      done={agentStep > 1}
-                      active={agentStep === 1}
-                      delay={200}
-                    />
-                    <div
-                      className={`landing-connector ${agentStep > 1 ? "done" : ""}`}
-                    />
-                    <AgentStep
-                      icon="🛡️"
-                      label="Sentinel"
-                      sublabel="Compliance"
-                      done={agentStep > 2}
-                      active={agentStep === 2}
-                      delay={400}
-                    />
-                  </div>
-                </div>
-              </div>
-
-              {/* Simulated elicitation card */}
-              <div
-                className={`landing-visual-elicitation ${agentStep >= 3 ? "visible" : ""}`}
-              >
-                <div className="landing-elicit-header">
-                  <div className="landing-elicit-dot" />
-                  <span>Action Required</span>
-                </div>
-                <div className="landing-elicit-fields">
-                  <div className="landing-elicit-field">
-                    <span>Party A Name</span>
-                    <div className="landing-elicit-input">Acme Corp</div>
-                  </div>
-                  <div className="landing-elicit-field">
-                    <span>Jurisdiction</span>
-                    <div className="landing-elicit-input">Mumbai</div>
-                  </div>
-                </div>
-                <div className="landing-elicit-btn">Submit</div>
-              </div>
-            </div>
-          </div>
+        {/* ── Features ────────────────────────────────────────── */}
+        <div style={{ textAlign: "center", marginBottom: "40px",
+          opacity: 1, transform: "translateY(0)",
+          transition: "opacity 1s ease-out 0.3s, transform 1s cubic-bezier(0.16, 1, 0.3, 1) 0.3s"
+        }}>
+          <h2 style={{ fontSize: "2.5rem", fontWeight: 700, margin: "0 0 16px 0", letterSpacing: "-0.5px" }}>The Future of Legal Ops</h2>
+          <p style={{ fontSize: "1.1rem", color: "#a1a1aa", maxWidth: "600px", margin: "0 auto" }}>Everything you need to move from blank page to execution-ready contract securely, instantly, and accurately.</p>
         </div>
-      </section>
 
-      {/* ── Features ────────────────────────────────────────── */}
-      <section className="landing-features" id="features">
-        <div className="landing-features-inner">
+        <section style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "24px", marginBottom: "80px",
+          opacity: 1, transform: "translateY(0)",
+          transition: "opacity 1s ease-out 0.5s, transform 1s cubic-bezier(0.16, 1, 0.3, 1) 0.5s"
+        }}>
           <FeatureCard
-            icon={<Bot size={22} />}
-            title="Multi-Agent Pipeline"
-            description="PM Agent routes, Legal Agent drafts with Gemini 2.5 Flash, Sentinel scans for compliance... all orchestrated automatically."
+            icon={<Bot size={26} />}
+            title="Multi-Agent Orchestration"
+            description="Our custom Pipeline delegates tasks. A PM Agent routes instantly, the Legal Agent drafts via Gemini 2.5 Flash, and the Sentinel Agent ruthlessly audits for compliance errors."
           />
           <FeatureCard
-            icon={<FileText size={22} />}
-            title="Generative UI"
-            description="AI renders interactive form cards inline in chat. Fill in party names, GSTIN, PAN the document updates in real-time."
+            icon={<FileText size={26} />}
+            title="Generative UI Rendering"
+            description="Say goodbye to static chats. DocFlow renders interactive form cards inline in chat. Fill in party names or GSTIN numbers, and the core document updates on-the-fly."
           />
           <FeatureCard
-            icon={<Mic size={22} />}
-            title="Voice Commands"
-            description="Speak naturally to draft documents. ElevenLabs voice agent captures speech and feeds it to the full agent pipeline."
+            icon={<Mic size={26} />}
+            title="Guided Drafting Copilot"
+            description="Use structured prompts and AI guidance to draft complex requirements quickly and accurately without voice input."
           />
           <FeatureCard
-            icon={<Shield size={22} />}
-            title="India-Specific Compliance"
-            description="Built-in knowledge of BNS 2023, DPDP Act, Digital India Act 2026, CGST Act, and 26 statutory references."
+            icon={<Shield size={26} />}
+            title="India-Specific Safeguards"
+            description="Pre-loaded with deep knowledge context of the BNS 2023, DPDP Act, Digital India Act 2026, and CGST Act. Contracts are verified against local statutory laws automatically."
           />
-        </div>
-      </section>
+        </section>
+
+      </main>
 
       {/* ── Footer ──────────────────────────────────────────── */}
-      <footer className="landing-footer">
-        <div className="landing-footer-inner">
-          <div className="landing-footer-logo">
-            <img src="/logo.png" alt="DocFlow AI" width={18} height={18} />
-            <span className="text-[1rem]">DocFlow AI</span>
+      <footer style={{
+        borderTop: "1px solid rgba(255,255,255,0.05)",
+        padding: "40px 24px",
+        background: "rgba(10,10,15,0.8)",
+        backdropFilter: "blur(12px)"
+      }}>
+        <div style={{
+          maxWidth: "1200px", margin: "0 auto",
+          display: "flex", justifyContent: "space-between", alignItems: "center",
+          flexWrap: "wrap", gap: "20px"
+        }}>
+          <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
+            <div style={{ width: 24, height: 24, background: "#fff", borderRadius: "6px", display: "flex", alignItems: "center", justifyContent: "center" }}>
+              <Scale size={14} color="#050505" strokeWidth={3} />
+            </div>
+            <span style={{ fontSize: "1.1rem", fontWeight: 700 }}>DocFlow AI</span>
           </div>
-          <p className="text-[1rem]">Built for Indian SMEs. Powered by Gemini & ElevenLabs.</p>
+          <p style={{ fontSize: "0.9rem", color: "#71717a", margin: 0 }}>Built for Indian SMEs. Architected with Gemini and browser-native tooling.</p>
         </div>
       </footer>
     </div>

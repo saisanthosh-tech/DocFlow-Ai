@@ -1,5 +1,6 @@
 "use client";
 
+
 import { useRef, useCallback, useState, useEffect } from "react";
 import {
   Bold,
@@ -20,21 +21,61 @@ import {
   AlignCenter,
   AlignRight,
   Minus,
-  MoreHorizontal,
   ZoomIn,
   ZoomOut,
   Printer,
   Copy,
   Strikethrough,
   Shield,
+  Clock,
+  Plus,
   X,
+  Library,
+  BarChart2,
+  PenTool,
+  Search,
+  BookOpen,
+  Activity,
+  Globe,
+  ScrollText,
+  LayoutGrid,
 } from "lucide-react";
-import { parseDocx, exportDocx, saveDocToLocal } from "../lib/docxProcessor";
+import { parseDocx, exportDocx, exportPdf, saveDocToLocal } from "../lib/docxProcessor";
+import { saveVersion } from "../lib/versionManager";
+import VersionHistory from "./VersionHistory";
+import ComplianceDashboard from "./ComplianceDashboard";
+import ClauseLibrary from "./ClauseLibrary";
+import EditorContextMenu from "./EditorContextMenu";
+import AnalyticsDashboard from "./AnalyticsDashboard";
+import ESignatureModal from "./ESignatureModal";
+import PresenceAvatars from "./PresenceAvatars";
+import LegalCopilotSidebar from "./LegalCopilotSidebar";
+import AuditTrailModal from "./AuditTrailModal";
+import TranslationModal from "./TranslationModal";
+import { logAuditEvent } from "../lib/auditLogger";
 
 /**
  * DocxRenderer — Modern document editor with floating toolbar & page canvas.
  */
 const A4_HEIGHT = 1056; // A4 at 96 DPI
+
+function stripInlineRiskBlocks(html = "") {
+  if (!html) return "";
+  if (typeof document === "undefined") return html;
+
+  const wrap = document.createElement("div");
+  wrap.innerHTML = html;
+
+  const allDivs = Array.from(wrap.querySelectorAll("div"));
+  allDivs.forEach((div) => {
+    const text = (div.textContent || "").toLowerCase();
+    if (text.includes("risk scan results") || text.includes("mock risk scan results")) {
+      div.remove();
+    }
+  });
+
+  return wrap.innerHTML;
+}
 
 // ─── Indian Legal References Database ────────────────────────────
 const LEGAL_REFERENCES = [
@@ -227,16 +268,52 @@ export default function DocxRenderer({
   docHtml,
   onDocChange,
   mode = "general",
+  // Multi-document props
+  documents = [],
+  activeDocId = null,
+  onTabSwitch,
+  onNewTab,
+  onElicitSubmit, // For in-canvas missing info forms
+  onCloseTab,
+  onRenameTab,
+  onOpenDashboard, // For generic Document Management Dashboard
+  onTranslateDocument, // Translates the whole document
+  // Feature panels
+  onOpenVersionHistory,
+  onOpenClauseLibrary,
+  onOpenAuditTrail,
+  onOpenTemplates,
 }) {
   const canvasRef = useRef(null);
+  const [signatureModalOpen, setSignatureModalOpen] = useState(false);
+  const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [auditLogOpen, setAuditLogOpen] = useState(false);
+  const [translationModalOpen, setTranslationModalOpen] = useState(false);
+  const scrollContainerRef = useRef(null);
   const fileInputRef = useRef(null);
   const [zoom, setZoom] = useState(100);
   const [numPages, setNumPages] = useState(1);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [docTitle, setDocTitle] = useState("Untitled Document");
   const [isRenaming, setIsRenaming] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [complianceOpen, setComplianceOpen] = useState(false);
+  const [clauseLibOpen, setClauseLibOpen] = useState(false);
+  const [analyticsOpen, setAnalyticsOpen] = useState(false);
+  const [googleConnected, setGoogleConnected] = useState(false);
+  const [driveUploading, setDriveUploading] = useState(false);
+  const [driveStatus, setDriveStatus] = useState("");
+  const [driveFileLink, setDriveFileLink] = useState("");
+  const [integrationConnected, setIntegrationConnected] = useState({
+    slack: false,
+  });
+  const [integrationBusy, setIntegrationBusy] = useState("");
+  const [integrationStatus, setIntegrationStatus] = useState("");
+  const [integrationLink, setIntegrationLink] = useState("");
+  const [contextMenuOpts, setContextMenuOpts] = useState(null);
   const renameInputRef = useRef(null);
   const isLocalEdit = useRef(false);
+  const autoSaveTimer = useRef(null);
 
   // Track content height → calculate pages
   useEffect(() => {
@@ -257,9 +334,14 @@ export default function DocxRenderer({
       return;
     }
     if (canvasRef.current && docHtml !== undefined) {
-      canvasRef.current.innerHTML = docHtml || "";
+      const cleanedHtml = stripInlineRiskBlocks(docHtml || "");
+      canvasRef.current.innerHTML = cleanedHtml;
+      if (cleanedHtml !== (docHtml || "")) {
+        onDocChange(cleanedHtml);
+        saveDocToLocal(cleanedHtml);
+      }
     }
-  }, [docHtml]);
+  }, [docHtml, onDocChange]);
 
   // ─── Formatting Commands ─────────────────────────────
   const execCmd = useCallback(
@@ -301,7 +383,149 @@ export default function DocxRenderer({
   const handleExport = async () => {
     const html = canvasRef.current?.innerHTML || docHtml;
     await exportDocx(html);
+    logAuditEvent(activeDocId, "DOCUMENT_EXPORTED", "Exported to DOCX format");
   };
+
+  // ─── Export .pdf ─────────────────────────────────────
+  const handleExportPdf = () => {
+    const html = canvasRef.current?.innerHTML || docHtml;
+    exportPdf(html, docTitle);
+    logAuditEvent(activeDocId, "DOCUMENT_EXPORTED", "Exported to PDF format");
+  };
+
+  const refreshGoogleStatus = useCallback(async () => {
+    try {
+      const response = await fetch("/api/integrations/status", { cache: "no-store" });
+      const data = await response.json();
+      const integrations = data?.integrations || {};
+      const status = {
+        google: !!integrations?.google?.connected,
+        slack: !!integrations?.slack?.connected,
+      };
+      setGoogleConnected(!!integrations?.google?.connected);
+      setIntegrationConnected({
+        slack: !!integrations?.slack?.connected,
+      });
+      return status;
+    } catch {
+      setGoogleConnected(false);
+      setIntegrationConnected({
+        slack: false,
+      });
+      return { google: false, slack: false };
+    }
+  }, []);
+
+  const handleSaveToDrive = useCallback(async () => {
+    if (driveUploading) return;
+
+    setDriveStatus("");
+    setDriveFileLink("");
+
+    const status = await refreshGoogleStatus();
+    if (!status.google) {
+      setDriveStatus("Connect Google Workspace to save files.");
+      window.location.href = "/api/integrations/google/connect";
+      return;
+    }
+
+    const html = String(canvasRef.current?.innerHTML || docHtml || "");
+    if (!html.trim()) {
+      setDriveStatus("Document is empty. Add content first.");
+      return;
+    }
+
+    setDriveUploading(true);
+    try {
+      const response = await fetch("/api/integrations/google/upload", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          title: docTitle || "Untitled Document",
+          html,
+        }),
+      });
+
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok || !payload?.ok) {
+        if (response.status === 401) {
+          setGoogleConnected(false);
+          setDriveStatus("Google session expired. Reconnecting...");
+          window.location.href = "/api/integrations/google/connect";
+          return;
+        }
+        const details = payload?.details ? ` (${payload.details})` : "";
+        setDriveStatus(`${payload?.error || "Drive upload failed."}${details}`.slice(0, 220));
+        return;
+      }
+
+      setDriveStatus(payload?.fallback ? "Saved to Drive as HTML file." : "Saved to Google Drive.");
+      setDriveFileLink(payload?.file?.webViewLink || "");
+      logAuditEvent(activeDocId, "DOCUMENT_EXPORTED", "Saved document to Google Drive");
+    } catch {
+      setDriveStatus("Could not reach Google Drive API.");
+    } finally {
+      setDriveUploading(false);
+    }
+  }, [activeDocId, docHtml, docTitle, driveUploading, refreshGoogleStatus]);
+
+  const handleIntegrationExport = useCallback(
+    async (provider, endpoint, successLabel) => {
+      if (integrationBusy) return;
+      setIntegrationStatus("");
+      setDriveFileLink("");
+
+      const status = await refreshGoogleStatus();
+      if (!status?.[provider]) {
+        setIntegrationStatus(`Connect ${provider} in Integrations Hub first.`);
+        setIntegrationLink("");
+        return;
+      }
+
+      const html = String(canvasRef.current?.innerHTML || docHtml || "");
+      if (!html.trim()) {
+        setIntegrationStatus("Document is empty. Add content first.");
+        setIntegrationLink("");
+        return;
+      }
+
+      setIntegrationBusy(provider);
+      try {
+        const response = await fetch(endpoint, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            title: docTitle || "Untitled Document",
+            html,
+            driveLink: driveFileLink || "",
+          }),
+        });
+
+        const payload = await response.json().catch(() => ({}));
+        if (!response.ok || !payload?.ok) {
+          const details = payload?.details ? ` (${payload.details})` : "";
+          setIntegrationStatus(`${payload?.error || `${provider} action failed.`}${details}`.slice(0, 220));
+          setIntegrationLink("");
+          return;
+        }
+
+        setIntegrationStatus(payload?.message || successLabel);
+        const link = payload?.result?.webViewLink || payload?.openUrl || "";
+        setIntegrationLink(link || "");
+        logAuditEvent(activeDocId, "INTEGRATION_SYNC", `${provider} integration action completed`);
+      } catch {
+        setIntegrationStatus(`Could not reach ${provider} integration API.`);
+        setIntegrationLink("");
+      } finally {
+        setIntegrationBusy("");
+      }
+    },
+    [activeDocId, docHtml, docTitle, driveFileLink, integrationBusy, refreshGoogleStatus],
+  );
+
+  useEffect(() => {
+    refreshGoogleStatus();
+  }, [refreshGoogleStatus]);
 
   // ─── Content change (user typing) ─────────────────────
   const handleInput = () => {
@@ -310,7 +534,175 @@ export default function DocxRenderer({
       const html = canvasRef.current.innerHTML;
       onDocChange(html);
       saveDocToLocal(html);
+
+      // Auto-save version after 30s of idle (debounced)
+      if (autoSaveTimer.current) clearTimeout(autoSaveTimer.current);
+      autoSaveTimer.current = setTimeout(() => {
+        saveVersion(html, "Auto-save");
+      }, 30000);
     }
+  };
+
+  // ─── E-Signature Logic ───────────────────────────────────────────────
+  const handleApplySignature = ({ signer, signatureImage }) => {
+    // We insert a signature block at the very end of the document HTML
+    const signatureHtml = `
+      <div style="margin-top: 50px; display: inline-block; min-width: 250px; max-width: 300px; padding-top: 20px;">
+          <p style="margin: 0; font-family: 'Courier New', monospace; color: #1e3a8a; font-weight: bold;">Digitally Signed By</p>
+          <img src="${signatureImage}" alt="${signer.name} Signature" width="180" height="70" style="width: 180px; height: auto; max-height: 70px; object-fit: contain; display: block; margin-top: 10px; border-bottom: 2px solid #ccc; padding-bottom: 5px;" />
+          <p style="margin: 5px 0 0 0; font-weight: bold; font-size: 14px;">${signer.name}</p>
+          <p style="margin: 2px 0 0 0; color: #666; font-size: 12px;">${signer.role}</p>
+          <p style="margin: 2px 0 0 0; color: #999; font-size: 10px;">Date: ${new Date().toLocaleString()}</p>
+      </div>
+    `;
+    
+    // Append to existing HTML
+    const newHtml = docHtml + signatureHtml;
+    saveDocToLocal(newHtml);
+    onDocChange(newHtml);
+    saveVersion(newHtml, `Signed by ${signer.name}`);
+    logAuditEvent(activeDocId, "SIGNATURE_APPLIED", `E-signature applied by ${signer.name} (${signer.role})`);
+    setSignatureModalOpen(false);
+  };
+
+  // ─── Insert HTML at Cursor ───────────────────────────
+  const insertHtmlAtCursor = (htmlString) => {
+    if (!canvasRef.current) return;
+    canvasRef.current.focus();
+
+    const selection = window.getSelection();
+    if (!selection || selection.rangeCount === 0) {
+      // If no valid selection, simply append to the end of the content
+      const div = document.createElement("div");
+      div.innerHTML = htmlString;
+      canvasRef.current.appendChild(div);
+      handleInput();
+      return;
+    }
+
+    const range = selection.getRangeAt(0);
+    // Ensure selection is inside the editor
+    if (!canvasRef.current.contains(range.commonAncestorContainer)) {
+      const div = document.createElement("div");
+      div.innerHTML = htmlString;
+      canvasRef.current.appendChild(div);
+      handleInput();
+      return;
+    }
+
+    range.deleteContents();
+    const el = document.createElement("div");
+    el.innerHTML = htmlString;
+
+    const frag = document.createDocumentFragment();
+    let node, lastNode;
+    while ((node = el.firstChild)) {
+      lastNode = frag.appendChild(node);
+    }
+    range.insertNode(frag);
+
+    if (lastNode) {
+      range.setStartAfter(lastNode);
+      range.collapse(true);
+      selection.removeAllRanges();
+      selection.addRange(range);
+    }
+
+    handleInput(); // Trigger auto-save/sync
+  };
+
+  // Save version on upload
+  const handleUploadWithVersion = async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const html = await parseDocx(file);
+      saveVersion(docHtml, "Before upload"); // save current state
+      onDocChange(html);
+      saveDocToLocal(html);
+      if (canvasRef.current) {
+        canvasRef.current.innerHTML = html;
+      }
+    } catch (err) {
+      console.error("Error parsing docx:", err);
+    }
+  };
+
+  // Restore from version history
+  const handleVersionRestore = useCallback((html) => {
+    saveVersion(docHtml, "Before restore"); // save current before restoring
+    logAuditEvent(activeDocId, "VERSION_RESTORED", "Document restored from version history");
+    onDocChange(html);
+    saveDocToLocal(html);
+    if (canvasRef.current) {
+      canvasRef.current.innerHTML = html;
+    }
+  }, [docHtml, onDocChange, activeDocId]);
+
+  // Cleanup auto-save timer
+  useEffect(() => {
+    return () => {
+      if (autoSaveTimer.current) clearTimeout(autoSaveTimer.current);
+    };
+  }, []);
+
+  // ─── AI Inline Actions ──────────────────────────────
+  const handleAiAction = async (action, text) => {
+    if (action === "risk") {
+      // Do not inject risk HTML into the document body; open the compliance panel instead.
+      const currentHtml = canvasRef.current?.innerHTML || docHtml || "";
+      const cleanedHtml = stripInlineRiskBlocks(currentHtml);
+      if (cleanedHtml !== currentHtml) {
+        onDocChange(cleanedHtml);
+        saveDocToLocal(cleanedHtml);
+        if (canvasRef.current) canvasRef.current.innerHTML = cleanedHtml;
+      }
+      setComplianceOpen(true);
+      return;
+    }
+
+    try {
+      const res = await fetch("/api/inline-ai", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action, text, context: docTitle }),
+      });
+      if (!res.ok) throw new Error("AI request failed");
+      const data = await res.json();
+
+      // Insert AI output without re-inserting raw selected text.
+      document.execCommand("insertHTML", false, data.result);
+
+      handleInput(); // Trigger auto-save/sync
+    } catch (err) {
+      console.error(err);
+      alert("AI Action Failed: " + err.message);
+    }
+  };
+
+  const handleMouseUp = () => {
+    // Delay ensures browser selection is fully registered
+    setTimeout(() => {
+      const sel = window.getSelection();
+      if (!sel || sel.isCollapsed || sel.toString().trim() === "") {
+        setContextMenuOpts(null);
+        return;
+      }
+      if (canvasRef.current && canvasRef.current.contains(sel.anchorNode)) {
+        const range = sel.getRangeAt(0);
+        const rect = range.getBoundingClientRect();
+        
+        setContextMenuOpts({
+          selectedText: sel.toString(),
+          position: {
+            top: rect.top + window.scrollY,
+            left: rect.left + window.scrollX + rect.width / 2,
+          }
+        });
+      } else {
+        setContextMenuOpts(null);
+      }
+    }, 50);
   };
 
   // ─── Toolbar groups ─────────────────────────────────
@@ -363,16 +755,263 @@ export default function DocxRenderer({
     </button>
   );
 
+  const isLegal = mode === "legal";
+  const hasTabs = documents.length > 0;
+
   return (
-    <div
-      style={{
-        display: "flex",
-        flexDirection: "column",
-        height: "100%",
-        overflow: "hidden",
-        background: "#f0ede8",
-      }}
-    >
+    <div style={{ display: "flex", flexDirection: "row", height: "100%", width: "100%", overflow: "hidden" }}>
+      <div
+        style={{
+          display: "flex",
+          flexDirection: "column",
+          flex: 1,
+          height: "100%",
+          overflow: "hidden",
+          background: "#f0ede8",
+        }}
+      >
+        {/* ── Tab Bar ─────────────────────────────────────── */}
+      {hasTabs && (
+        <div
+          style={{
+            display: "flex",
+            alignItems: "center",
+            background: "#e8e5e0",
+            borderBottom: "1px solid var(--border-color)",
+            flexShrink: 0,
+            overflow: "hidden",
+          }}
+        >
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              overflow: "auto hidden",
+              flex: 1,
+              gap: "0px",
+              scrollbarWidth: "none",
+            }}
+          >
+            {documents.map((doc) => (
+              <div
+                key={doc.id}
+                onClick={() => onTabSwitch?.(doc.id)}
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  gap: "6px",
+                  padding: "8px 12px",
+                  fontSize: "0.78rem",
+                  fontWeight: doc.id === activeDocId ? 600 : 500,
+                  color: doc.id === activeDocId ? "var(--text-primary)" : "var(--text-muted)",
+                  background: doc.id === activeDocId ? "#ffffff" : "transparent",
+                  borderBottom: doc.id === activeDocId ? "2px solid var(--accent)" : "2px solid transparent",
+                  cursor: "pointer",
+                  transition: "all 0.15s",
+                  whiteSpace: "nowrap",
+                  minWidth: 0,
+                  maxWidth: 180,
+                  position: "relative",
+                  fontFamily: "var(--font-sans)",
+                }}
+              >
+                <FileText size={12} style={{ flexShrink: 0, opacity: 0.6 }} />
+                <span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>
+                  {doc.title || "Untitled"}
+                </span>
+                {documents.length > 1 && (
+                  <button
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onCloseTab?.(doc.id);
+                    }}
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "center",
+                      width: 16,
+                      height: 16,
+                      borderRadius: "4px",
+                      border: "none",
+                      background: "transparent",
+                      color: "var(--text-muted)",
+                      cursor: "pointer",
+                      flexShrink: 0,
+                      padding: 0,
+                      transition: "all 0.12s",
+                    }}
+                    onMouseEnter={(e) => {
+                      e.currentTarget.style.background = "rgba(220,38,38,0.1)";
+                      e.currentTarget.style.color = "#dc2626";
+                    }}
+                    onMouseLeave={(e) => {
+                      e.currentTarget.style.background = "transparent";
+                      e.currentTarget.style.color = "var(--text-muted)";
+                    }}
+                  >
+                    <X size={10} />
+                  </button>
+                )}
+              </div>
+            ))}
+          </div>
+        
+          <button
+            onClick={() => onOpenDashboard?.()}
+            title="Search Documents (Cmd+K)"
+            style={{
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "center",
+              width: 32,
+              height: 32,
+              borderRadius: "6px",
+              border: "none",
+              background: "transparent",
+              color: "var(--text-muted)",
+              cursor: "pointer",
+              flexShrink: 0,
+              marginLeft: "auto",
+              marginRight: "4px",
+              transition: "all 0.15s",
+            }}
+            onMouseEnter={(e) => {
+              e.currentTarget.style.background = "var(--bg-input)";
+              e.currentTarget.style.color = "var(--text-primary)";
+            }}
+            onMouseLeave={(e) => {
+              e.currentTarget.style.background = "transparent";
+              e.currentTarget.style.color = "var(--text-muted)";
+            }}
+          >
+            <Search size={14} />
+          </button>
+
+          <button
+            onClick={() => setSidebarOpen(!sidebarOpen)}
+            title="Toggle Legal Copilot"
+            style={{
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "center",
+              width: 32,
+              height: 32,
+              borderRadius: "6px",
+              border: "none",
+              background: sidebarOpen ? "var(--bg-input)" : "transparent",
+              color: sidebarOpen ? "var(--text-primary)" : "var(--text-muted)",
+              cursor: "pointer",
+              flexShrink: 0,
+              marginRight: "4px",
+              transition: "all 0.15s",
+            }}
+            onMouseEnter={(e) => {
+              if (!sidebarOpen) {
+                e.currentTarget.style.background = "var(--bg-input)";
+                e.currentTarget.style.color = "var(--text-primary)";
+              }
+            }}
+            onMouseLeave={(e) => {
+              if (!sidebarOpen) {
+                e.currentTarget.style.background = "transparent";
+                e.currentTarget.style.color = "var(--text-muted)";
+              }
+            }}
+          >
+            <BookOpen size={14} />
+          </button>
+
+          <button
+            onClick={() => setTranslationModalOpen(true)}
+            title="Translate Document"
+            style={{
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "center",
+              width: 32,
+              height: 32,
+              borderRadius: "6px",
+              border: "none",
+              background: "transparent",
+              color: "var(--text-muted)",
+              cursor: "pointer",
+              flexShrink: 0,
+              marginRight: "4px",
+              transition: "all 0.15s",
+            }}
+            onMouseEnter={(e) => {
+              e.currentTarget.style.background = "var(--bg-input)";
+              e.currentTarget.style.color = "var(--text-primary)";
+            }}
+            onMouseLeave={(e) => {
+              e.currentTarget.style.background = "transparent";
+              e.currentTarget.style.color = "var(--text-muted)";
+            }}
+          >
+            <Globe size={14} />
+          </button>
+
+          <button
+            onClick={() => setAuditLogOpen(true)}
+            title="Audit Trail & Ledger"
+            style={{
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "center",
+              width: 32,
+              height: 32,
+              borderRadius: "6px",
+              border: "none",
+              background: "transparent",
+              color: "var(--text-muted)",
+              cursor: "pointer",
+              flexShrink: 0,
+              marginRight: "4px",
+              transition: "all 0.15s",
+            }}
+            onMouseEnter={(e) => {
+              e.currentTarget.style.background = "var(--bg-input)";
+              e.currentTarget.style.color = "var(--text-primary)";
+            }}
+            onMouseLeave={(e) => {
+              e.currentTarget.style.background = "transparent";
+              e.currentTarget.style.color = "var(--text-muted)";
+            }}
+          >
+            <Activity size={14} />
+          </button>
+
+          <button
+            onClick={() => onNewTab?.()}
+            title="New Document"
+            style={{
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "center",
+              width: 32,
+              height: 32,
+              borderRadius: "6px",
+              border: "none",
+              background: "transparent",
+              color: "var(--text-muted)",
+              cursor: "pointer",
+              flexShrink: 0,
+              margin: "0 6px",
+              transition: "all 0.15s",
+            }}
+            onMouseEnter={(e) => {
+              e.currentTarget.style.background = "var(--accent-glow)";
+              e.currentTarget.style.color = "var(--accent)";
+            }}
+            onMouseLeave={(e) => {
+              e.currentTarget.style.background = "transparent";
+              e.currentTarget.style.color = "var(--text-muted)";
+            }}
+          >
+            <Plus size={16} />
+          </button>
+        </div>
+      )}
       {/* ── Top bar — file name + actions ───────────────── */}
       <div
         style={{
@@ -461,7 +1100,16 @@ export default function DocxRenderer({
         </div>
 
         {/* Right — file actions */}
-        <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+        <div style={{ 
+          display: "flex", 
+          alignItems: "center", 
+          gap: "8px",
+          overflowX: "auto",
+          whiteSpace: "nowrap",
+          paddingBottom: "2px", // padding to avoid strict clip
+          flexShrink: 1, // allow it to shrink if needed
+          maxWidth: "calc(100vw - 320px)" // Adjust width to not push title off-screen
+        }} className="hide-scrollbar">
           <input
             ref={fileInputRef}
             type="file"
@@ -469,6 +1117,112 @@ export default function DocxRenderer({
             style={{ display: "none" }}
             onChange={handleUpload}
           />
+          <button
+            onClick={() => setClauseLibOpen(true)}
+            title="Clause Library"
+            style={{
+              display: "flex",
+              alignItems: "center",
+              gap: "6px",
+              padding: "7px 14px",
+              borderRadius: "8px",
+              border: "1px solid rgba(59,130,246,0.3)",
+              background: "rgba(59,130,246,0.04)",
+              color: "#3b82f6",
+              fontSize: "1rem",
+              fontWeight: 500,
+              cursor: "pointer",
+              transition: "all 0.15s",
+            }}
+            onMouseEnter={(e) => {
+              e.currentTarget.style.background = "rgba(59,130,246,0.1)";
+            }}
+            onMouseLeave={(e) => {
+              e.currentTarget.style.background = "rgba(59,130,246,0.04)";
+            }}
+          >
+            <Library size={13} /> Clauses
+          </button>
+          <button
+            onClick={() => setComplianceOpen(true)}
+            title="Compliance Scanner"
+            style={{
+              display: "flex",
+              alignItems: "center",
+              gap: "6px",
+              padding: "7px 14px",
+              borderRadius: "8px",
+              border: "1px solid rgba(22,163,74,0.3)",
+              background: "rgba(22,163,74,0.04)",
+              color: "#16a34a",
+              fontSize: "1rem",
+              fontWeight: 500,
+              cursor: "pointer",
+              transition: "all 0.15s",
+            }}
+            onMouseEnter={(e) => {
+              e.currentTarget.style.background = "rgba(22,163,74,0.1)";
+            }}
+            onMouseLeave={(e) => {
+              e.currentTarget.style.background = "rgba(22,163,74,0.04)";
+            }}
+          >
+            <Shield size={13} /> Compliance
+          </button>
+          <button
+            onClick={() => setAnalyticsOpen(true)}
+            title="Document Analytics"
+            style={{
+              display: "flex",
+              alignItems: "center",
+              gap: "6px",
+              padding: "7px 14px",
+              borderRadius: "8px",
+              border: "1px solid rgba(139,92,246,0.3)",
+              background: "rgba(139,92,246,0.04)",
+              color: "#8b5cf6",
+              fontSize: "1rem",
+              fontWeight: 500,
+              cursor: "pointer",
+              transition: "all 0.15s",
+            }}
+            onMouseEnter={(e) => {
+              e.currentTarget.style.background = "rgba(139,92,246,0.1)";
+            }}
+            onMouseLeave={(e) => {
+              e.currentTarget.style.background = "rgba(139,92,246,0.04)";
+            }}
+          >
+            <BarChart2 size={13} /> Analytics
+          </button>
+          <button
+            onClick={() => setHistoryOpen(true)}
+            title="Version History"
+            style={{
+              display: "flex",
+              alignItems: "center",
+              gap: "6px",
+              padding: "7px 14px",
+              borderRadius: "8px",
+              border: "1px solid var(--border-color)",
+              background: "#fff",
+              color: "var(--text-secondary)",
+              fontSize: "1rem",
+              fontWeight: 500,
+              cursor: "pointer",
+              transition: "all 0.15s",
+            }}
+            onMouseEnter={(e) => {
+              e.currentTarget.style.borderColor = "var(--accent)";
+              e.currentTarget.style.color = "var(--accent)";
+            }}
+            onMouseLeave={(e) => {
+              e.currentTarget.style.borderColor = "var(--border-color)";
+              e.currentTarget.style.color = "var(--text-secondary)";
+            }}
+          >
+            <Clock size={13} /> History
+          </button>
           <button
             onClick={() => fileInputRef.current?.click()}
             style={{
@@ -497,6 +1251,186 @@ export default function DocxRenderer({
             <Upload size={13} /> Import
           </button>
           <button
+            onClick={handleSaveToDrive}
+            disabled={driveUploading}
+            title={googleConnected ? "Save to Google Drive" : "Connect Google and save to Drive"}
+            style={{
+              display: "flex",
+              alignItems: "center",
+              gap: "6px",
+              padding: "7px 14px",
+              borderRadius: "8px",
+              border: "1px solid var(--border-color)",
+              background: "#fff",
+              color: "var(--text-secondary)",
+              fontSize: "1rem",
+              fontWeight: 500,
+              cursor: driveUploading ? "wait" : "pointer",
+              opacity: driveUploading ? 0.65 : 1,
+              transition: "all 0.15s",
+            }}
+            onMouseEnter={(e) => {
+              e.currentTarget.style.borderColor = "#34a853";
+              e.currentTarget.style.color = "#1f6f3d";
+            }}
+            onMouseLeave={(e) => {
+              e.currentTarget.style.borderColor = "var(--border-color)";
+              e.currentTarget.style.color = "var(--text-secondary)";
+            }}
+          >
+            <Upload size={13} /> {driveUploading ? "Saving..." : "Save to Drive"}
+          </button>
+          <button
+            onClick={() =>
+              handleIntegrationExport("slack", "/api/integrations/slack/push", "Sent to Slack.")
+            }
+            disabled={integrationBusy === "slack"}
+            title={integrationConnected.slack ? "Send this document to Slack" : "Connect Slack in Integrations Hub"}
+            style={{
+              display: "flex",
+              alignItems: "center",
+              gap: "6px",
+              padding: "7px 12px",
+              borderRadius: "8px",
+              border: "1px solid var(--border-color)",
+              background: "#fff",
+              color: "var(--text-secondary)",
+              fontSize: "0.9rem",
+              fontWeight: 500,
+              cursor: integrationBusy === "slack" ? "wait" : "pointer",
+              opacity: integrationBusy === "slack" ? 0.65 : 1,
+              transition: "all 0.15s",
+            }}
+          >
+            {integrationBusy === "slack" ? "Sending..." : "Slack"}
+          </button>
+          {driveStatus ? (
+            <div
+              style={{
+                maxWidth: 220,
+                overflow: "hidden",
+                textOverflow: "ellipsis",
+                whiteSpace: "nowrap",
+                fontSize: "0.8rem",
+                color: driveStatus.toLowerCase().includes("saved") ? "#15803d" : "#b45309",
+                padding: "0 4px",
+              }}
+              title={driveStatus}
+            >
+              {driveStatus}
+            </div>
+          ) : null}
+          {integrationStatus ? (
+            <div
+              style={{
+                maxWidth: 280,
+                minWidth: 180,
+                overflow: "hidden",
+                textOverflow: "ellipsis",
+                whiteSpace: "nowrap",
+                fontSize: "0.78rem",
+                color: integrationStatus.toLowerCase().includes("failed") ? "#b45309" : "#0f766e",
+                padding: "6px 10px",
+                borderRadius: "999px",
+                border: "1px solid #bbf7d0",
+                background: "#ecfdf5",
+                flexShrink: 0,
+              }}
+              title={integrationStatus}
+            >
+              {integrationStatus}
+            </div>
+          ) : null}
+          {integrationLink ? (
+            <a
+              href={integrationLink}
+              target="_blank"
+              rel="noreferrer"
+              style={{
+                fontSize: "0.8rem",
+                color: "#2563eb",
+                textDecoration: "none",
+                fontWeight: 600,
+                flexShrink: 0,
+              }}
+            >
+              Open
+            </a>
+          ) : null}
+          {driveFileLink ? (
+            <a
+              href={driveFileLink}
+              target="_blank"
+              rel="noreferrer"
+              style={{
+                fontSize: "0.8rem",
+                color: "#2563eb",
+                textDecoration: "none",
+                fontWeight: 600,
+              }}
+            >
+              Open
+            </a>
+          ) : null}
+          
+          <div style={{ width: "1px", height: "24px", background: "var(--border-color)", margin: "0 4px" }} />
+          
+          <button
+            onClick={() => setSignatureModalOpen(true)}
+            style={{
+              display: "flex",
+              alignItems: "center",
+              gap: "6px",
+              padding: "7px 16px",
+              borderRadius: "8px",
+              border: "1px solid #c9a84c", // Gold accent for premium feel
+              background: "transparent",
+              color: "#c9a84c",
+              fontSize: "1rem",
+              fontWeight: 600,
+              cursor: "pointer",
+              transition: "all 0.15s",
+            }}
+            onMouseEnter={(e) => {
+              e.currentTarget.style.background = "#c9a84c";
+              e.currentTarget.style.color = "#fff";
+            }}
+            onMouseLeave={(e) => {
+              e.currentTarget.style.background = "transparent";
+              e.currentTarget.style.color = "#c9a84c";
+            }}
+          >
+            <PenTool size={13} /> Sign Document
+          </button>
+
+          <button
+            onClick={handleExportPdf}
+            style={{
+              display: "flex",
+              alignItems: "center",
+              gap: "6px",
+              padding: "7px 16px",
+              borderRadius: "8px",
+              border: "1px solid var(--accent)",
+              background: "transparent",
+              color: "var(--accent)",
+              fontSize: "1rem",
+              fontWeight: 600,
+              cursor: "pointer",
+              transition: "all 0.15s",
+            }}
+            onMouseEnter={(e) => {
+              e.currentTarget.style.background = "var(--accent)";
+              e.currentTarget.style.color = "#fff";
+            }}
+            onMouseLeave={(e) => {
+              e.currentTarget.style.background = "transparent";
+              e.currentTarget.style.color = "var(--accent)";
+            }}
+          >
+            <Download size={13} /> PDF
+          </button>
+          <button
             onClick={handleExport}
             style={{
               display: "flex",
@@ -519,7 +1453,7 @@ export default function DocxRenderer({
               e.currentTarget.style.opacity = "1";
             }}
           >
-            <Download size={13} /> Export .docx
+            <Download size={13} /> DOCX
           </button>
         </div>
       </div>
@@ -695,6 +1629,106 @@ export default function DocxRenderer({
             <ZoomIn size={12} />
           </button>
         </div>
+
+        {/* Feature Panel Buttons */}
+        <div
+          style={{
+            display: "flex",
+            alignItems: "center",
+            gap: "8px",
+            padding: "0 8px",
+            borderLeft: "1px solid var(--border-color)",
+            marginLeft: "8px",
+          }}
+        >
+          {onOpenClauseLibrary && (
+            <button
+              onClick={onOpenClauseLibrary}
+              title="Clause Library"
+              style={{
+                width: 32,
+                height: 32,
+                borderRadius: "6px",
+                border: "none",
+                background: "transparent",
+                color: "var(--text-secondary)",
+                cursor: "pointer",
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+                transition: "all 0.12s ease",
+              }}
+              onMouseEnter={(e) => {
+                e.target.style.background = "rgba(0,0,0,0.04)";
+                e.target.style.color = "var(--text-primary)";
+              }}
+              onMouseLeave={(e) => {
+                e.target.style.background = "transparent";
+                e.target.style.color = "var(--text-secondary)";
+              }}
+            >
+              <BookOpen size={14} />
+            </button>
+          )}
+          {onOpenAuditTrail && (
+            <button
+              onClick={onOpenAuditTrail}
+              title="Audit Trail"
+              style={{
+                width: 32,
+                height: 32,
+                borderRadius: "6px",
+                border: "none",
+                background: "transparent",
+                color: "var(--text-secondary)",
+                cursor: "pointer",
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+                transition: "all 0.12s ease",
+              }}
+              onMouseEnter={(e) => {
+                e.target.style.background = "rgba(0,0,0,0.04)";
+                e.target.style.color = "var(--text-primary)";
+              }}
+              onMouseLeave={(e) => {
+                e.target.style.background = "transparent";
+                e.target.style.color = "var(--text-secondary)";
+              }}
+            >
+              <ScrollText size={14} />
+            </button>
+          )}
+          {onOpenTemplates && (
+            <button
+              onClick={onOpenTemplates}
+              title="Templates"
+              style={{
+                width: 32,
+                height: 32,
+                borderRadius: "6px",
+                border: "none",
+                background: "transparent",
+                color: "var(--text-secondary)",
+                cursor: "pointer",
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+                transition: "all 0.12s ease",
+              }}
+              onMouseEnter={(e) => {
+                e.target.style.background = "rgba(0,0,0,0.04)";
+                e.target.style.color = "var(--text-primary)";
+              }}
+              onMouseLeave={(e) => {
+                e.target.style.background = "transparent";
+                e.target.style.color = "var(--text-secondary)";
+              }}
+            >
+              <LayoutGrid size={14} />
+            </button>
+          )}
+        </div>
       </div>
 
       {/* ── Page canvas area ────────────────────────────── */}
@@ -732,11 +1766,13 @@ export default function DocxRenderer({
               }}
             >
               <div
+                key={activeDocId || "doc-canvas"}
                 ref={canvasRef}
                 className="doc-canvas"
                 contentEditable
                 suppressContentEditableWarning
                 onInput={handleInput}
+                onMouseUp={handleMouseUp}
                 style={{ position: "relative", zIndex: 1 }}
               />
             </div>
@@ -1106,6 +2142,82 @@ export default function DocxRenderer({
             );
           })()}
       </div>
+
+      {/* ── Version History Panel ──────────────────────── */}
+      <VersionHistory
+        isOpen={historyOpen}
+        onClose={() => setHistoryOpen(false)}
+        onRestore={handleVersionRestore}
+        currentHtml={docHtml}
+        mode={mode}
+      />
+
+      {/* ── Compliance Dashboard Panel ──────────────────── */}
+      <ComplianceDashboard
+        isOpen={complianceOpen}
+        onClose={() => setComplianceOpen(false)}
+        docHtml={docHtml}
+        mode={mode}
+      />
+
+      {/* ── Analytics Dashboard Panel ──────────────────── */}
+      <AnalyticsDashboard
+        isOpen={analyticsOpen}
+        onClose={() => setAnalyticsOpen(false)}
+        docHtml={docHtml}
+      />
+
+      {/* E-Signature Modal */}
+      <ESignatureModal 
+        isOpen={signatureModalOpen} 
+        onClose={() => setSignatureModalOpen(false)} 
+        onApplySignature={handleApplySignature} 
+      />
+
+      {/* ── Clause Library Panel ───────────────────────── */}
+      <ClauseLibrary
+        isOpen={clauseLibOpen}
+        onClose={() => setClauseLibOpen(false)}
+        onInsert={(clauseText) => {
+          // Wrapped in a paragraph tag to ensure proper block formatting
+          insertHtmlAtCursor(`<p>${clauseText}</p>`);
+        }}
+      />
+
+      {/* ── Editor Context Menu ───────────────────────── */}
+      <EditorContextMenu
+        selectedText={contextMenuOpts?.selectedText}
+        position={contextMenuOpts?.position}
+        onAction={handleAiAction}
+        onClose={() => setContextMenuOpts(null)}
+      />
+      </div>
+
+      <LegalCopilotSidebar 
+        isOpen={sidebarOpen} 
+        onClose={() => setSidebarOpen(false)} 
+      />
+
+      {/* ── Audit Trail Modal ───────────────────────────── */}
+      <AuditTrailModal 
+        isOpen={auditLogOpen}
+        onClose={() => setAuditLogOpen(false)}
+        docId={activeDocId}
+        docTitle={documents.find((d) => d.id === activeDocId)?.title || "Document"}
+      />
+
+      {/* ── Translation Modal ───────────────────────────── */}
+      <TranslationModal
+        isOpen={translationModalOpen}
+        onClose={() => setTranslationModalOpen(false)}
+        docTitle={documents.find((d) => d.id === activeDocId)?.title || "Document"}
+        onTranslate={async (targetLang) => {
+          if (onTranslateDocument) {
+            await onTranslateDocument(targetLang);
+          }
+          setTranslationModalOpen(false);
+        }}
+      />
     </div>
   );
 }

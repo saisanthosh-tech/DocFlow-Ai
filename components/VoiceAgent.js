@@ -1,133 +1,142 @@
 "use client";
 
-import { useConversation } from "@elevenlabs/react";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 /**
- * useVoiceAgent — Hook that wraps ElevenLabs Conversational AI.
+ * useVoiceAgent — Hook that wraps the Native Browser Web Speech API.
  *
- * Captures the agent's transcript and fires `onTranscript(text)` so
- * the parent can send it as a chat message to modify the document.
- *
- * Accepts `context` (object with docHtml, mode) which is pushed to the
- * ElevenLabs agent via sendContextualUpdate so it understands the app state.
+ * Captures the user's voice dictation and fires `onTranscript(text)`.
+ * Uses browser-native speech recognition, requiring zero external voice API keys.
  *
  * Usage:
- *   const { isActive, isSpeaking, status, toggleVoice } = useVoiceAgent({
- *     onTranscript: (text) => sendMessage({ text }),
- *     context: { docHtml, mode },
+ *   const { isActive, status, toggleVoice } = useVoiceAgent({
+ *     onTranscript: (text) => setInput(prev => prev + " " + text),
  *   });
  */
-export function useVoiceAgent({ onTranscript, context = {} }) {
+export function useVoiceAgent({ onTranscript }) {
   const onTranscriptRef = useRef(onTranscript);
-  const contextRef = useRef(context);
-  useEffect(() => { onTranscriptRef.current = onTranscript; }, [onTranscript]);
-  useEffect(() => { contextRef.current = context; }, [context]);
+  useEffect(() => {
+    onTranscriptRef.current = onTranscript;
+  }, [onTranscript]);
 
   const [isActive, setIsActive] = useState(false);
-  const conversationRef = useRef(null);
+  const [status, setStatus] = useState("disconnected");
+  const recognitionRef = useRef(null);
+  const shouldListenRef = useRef(false);
+  const fatalErrorRef = useRef(false);
+  const networkErrorShownRef = useRef(false);
 
-  const conversation = useConversation({
-    onConnect: () => {
-      console.log("[Voice] Connected — sending app context");
-      // Push initial context to the ElevenLabs agent
-      sendAppContext();
-    },
-    onMessage: ({ message, source }) => {
-      // "source" is "user" or "ai". We only care about the user transcript —
-      // i.e., what the user *said*. The ElevenLabs agent just acknowledges.
-      if (source === "user" && message?.trim()) {
-        console.log("[Voice] User said:", message);
-        onTranscriptRef.current?.(message);
+  useEffect(() => {
+    // Initialize Web Speech API on mount
+    if (typeof window !== "undefined") {
+      const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+      if (SpeechRecognition) {
+        const recognition = new SpeechRecognition();
+        recognition.continuous = true;       // Keep listening even if user pauses
+        recognition.interimResults = false;  // Only grab final, confident sentences
+        recognition.lang = "en-IN";          // Indian English accent context
+
+        recognition.onstart = () => {
+          setIsActive(true);
+          setStatus("connected");
+          console.log("[Voice] Speech recognition started");
+        };
+
+        recognition.onresult = (event) => {
+          let currentTranscript = "";
+          for (let i = event.resultIndex; i < event.results.length; i++) {
+            if (event.results[i].isFinal) {
+              currentTranscript += event.results[i][0].transcript;
+            }
+          }
+          if (currentTranscript.trim()) {
+            console.log("[Voice] Transcribed:", currentTranscript);
+            onTranscriptRef.current?.(currentTranscript.trim());
+          }
+        };
+
+        recognition.onerror = (event) => {
+          console.error("[Voice] Speech recognition error:", event.error);
+          // Prevent infinite reconnect loops for browser/service level failures.
+          if (
+            event.error === "network" ||
+            event.error === "service-not-allowed" ||
+            event.error === "not-allowed"
+          ) {
+            fatalErrorRef.current = true;
+            shouldListenRef.current = false;
+            if (!networkErrorShownRef.current) {
+              networkErrorShownRef.current = true;
+              alert(
+                "Voice recognition is unavailable in this browser/network. Please use Chrome/Edge and allow microphone access, then try again.",
+              );
+            }
+          }
+          setIsActive(false);
+          setStatus("disconnected");
+        };
+
+        recognition.onend = () => {
+          console.log("[Voice] Speech recognition ended");
+          // If user still wants voice and there was no fatal error, restart.
+          if (shouldListenRef.current && !fatalErrorRef.current) {
+            try {
+              recognition.start();
+              return;
+            } catch (err) {
+              console.error("[Voice] Restart failed:", err);
+            }
+          }
+          setIsActive(false);
+          setStatus("disconnected");
+        };
+
+        recognitionRef.current = recognition;
+      } else {
+        console.warn("[Voice] Web Speech API not supported in this browser.");
       }
-    },
-    onError: (error) => {
-      console.error("[Voice] Error:", error);
-    },
-    onDisconnect: () => {
-      console.log("[Voice] Disconnected");
-      setIsActive(false);
-    },
-  });
-
-  // Keep a ref so sendAppContext can access it
-  conversationRef.current = conversation;
-
-  // Build and send contextual update to the ElevenLabs agent
-  const sendAppContext = useCallback(() => {
-    const { docHtml, mode } = contextRef.current;
-    const hasDoc = !!docHtml?.trim();
-    const contextText = [
-      `You are a voice assistant for DocFlow AI, an AI document drafting app for Indian SMEs.`,
-      `Current mode: ${mode === "legal" ? "Legal Mode (Indian legal documents)" : "General Mode (reports, emails, memos)"}`,
-      hasDoc
-        ? `The user currently has a document open in the editor. Here is its content:\n---\n${stripHtmlTags(docHtml)}\n---`
-        : `The editor is currently empty — no document has been drafted yet.`,
-      `When the user asks to draft, modify, or change a document, just acknowledge their request briefly. Their voice command will be sent to the main AI which handles the actual document editing.`,
-      `Keep your spoken responses SHORT (1-2 sentences). Do NOT read out entire documents.`,
-      `If the user asks about the document content, you can reference it from the context above.`,
-    ].join("\n");
-
-    try {
-      conversationRef.current?.sendContextualUpdate(contextText);
-      console.log("[Voice] Context sent to agent");
-    } catch (err) {
-      console.warn("[Voice] Failed to send context:", err);
     }
+
+    return () => {
+      if (recognitionRef.current) {
+        recognitionRef.current.abort();
+      }
+    };
   }, []);
 
-  // Resend context when document or mode changes (while active)
-  useEffect(() => {
-    if (isActive && conversation.status === "connected") {
-      sendAppContext();
+  const toggleVoice = useCallback(() => {
+    if (!recognitionRef.current) {
+      alert("Your browser does not support the Web Speech API. Please use Chrome or Edge.");
+      return;
     }
-  }, [context.docHtml, context.mode, isActive, conversation.status, sendAppContext]);
 
-  const toggleVoice = useCallback(async () => {
-    if (isActive) {
-      // Stop
-      await conversation.endSession();
+    if (isActive || shouldListenRef.current) {
+      // Stop listening
+      shouldListenRef.current = false;
+      fatalErrorRef.current = false;
+      recognitionRef.current.stop();
       setIsActive(false);
+      setStatus("disconnected");
     } else {
-      // Start — fetch signed URL from our API route
+      // Start listening
       try {
-        const res = await fetch("/api/elevenlabs-signed-url");
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok || !data.signedUrl) {
-          console.error("[Voice] Failed to get signed URL:", res.status, data);
-          return;
-        }
-        // Request microphone permission and start session
-        await navigator.mediaDevices.getUserMedia({ audio: true });
-        await conversation.startSession({ signedUrl: data.signedUrl });
-        setIsActive(true);
-        console.log("[Voice] Session started");
+        shouldListenRef.current = true;
+        fatalErrorRef.current = false;
+        networkErrorShownRef.current = false;
+        setStatus("connecting");
+        recognitionRef.current.start();
       } catch (err) {
-        console.error("[Voice] Start error:", err);
-        setIsActive(false);
+        console.error("[Voice] Failed to start recognition. Might already be running.", err);
+        shouldListenRef.current = false;
+        setStatus("disconnected");
       }
     }
-  }, [isActive, conversation]);
+  }, [isActive]);
 
   return {
     isActive,
-    isSpeaking: conversation.isSpeaking,
-    status: conversation.status, // "disconnected" | "connecting" | "connected"
+    isSpeaking: false, // Native dictation doesn't speak back
+    status, // "disconnected" | "connecting" | "connected"
     toggleVoice,
   };
-}
-
-/** Strip HTML tags to get plain text for the voice agent context */
-function stripHtmlTags(html) {
-  return html
-    .replace(/<br\s*\/?>/gi, "\n")
-    .replace(/<\/?(p|div|h[1-6]|li|ul|ol|tr)[\s>]/gi, "\n")
-    .replace(/<[^>]+>/g, "")
-    .replace(/&nbsp;/g, " ")
-    .replace(/&amp;/g, "&")
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/\n{3,}/g, "\n\n")
-    .trim()
-    .slice(0, 3000); // Limit context size
 }
